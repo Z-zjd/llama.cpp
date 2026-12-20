@@ -81,3 +81,21 @@ $r = "results\offload-YYYYMMDD-HHMMSS"
 ~~~
 
 已有完整归档可仅执行最后一步。脚本读取日志、计时 JSON 和整卡 CSV，分别保留日志概述和逐层分配，重算每组计时均值和标准差，生成 runs.csv、summary.md 和 throughput.svg。显存预算选择以两轮中较高的观测峰值增量为参考，不直接更改本机启动配置。
+
+## 实验五 · 输入长度和 KV Cache
+
+沿用实验三的 cuda124 目录和实验一的 gguf17/Q4_K_M.gguf。确保 CUDA0 与 nvidia-smi 设备 0 均为目标独显，关闭其他推理服务，保持 127.0.0.1:18259 空闲。Windows、Python 3.12 标准库。以下从包含 llama.cpp 的父目录执行。
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$src = ".\llama.cpp\course-qwen"
+& $py "$src\kv_context.py"
+# 将下行替换为实际输出的本轮目录
+$r = "results\kv-YYYYMMDD-HHMMSS"
+& $py "$src\kv_capacity.py" $r
+& $py "$src\kv_summary.py" $r
+~~~
+
+首步轮换启动 9 个本机临时服务，逐个停止，保留 JSONL 测量、启动摘录和 CSV 显卡采样。每次先以 256 tokens 预热，固定 8448 窗口和 64 个输出。脚本以随机种子 42 生成同源输入，单轮内各格式使用相同长度顺序。第二步独立调整窗口容量，使用 llama-completion 读取实际 KV 分配，不参与测速。最后一步只需原始归档，验证 63 次无前缀复用请求、21 个容量点和计时换算，再输出 summary.csv、summary.md、context.svg。
+
+输入是合成 token ID，不能据输出推断回答质量。不要将整卡峰值增量视为 KV 缓存本身。每次正式实验使用独立时间戳目录，复现实验时不要在已有归档上重跑容量采集。
