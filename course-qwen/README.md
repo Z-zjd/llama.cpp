@@ -42,3 +42,26 @@ bench.py 在每个精度下先测 CPU 再测 GPU。quality.py 临时使用 127.0
 ~~~
 
 脚本从 runs.csv 排除末次 8 线程复测，分别选出提示处理和生成均值最大的线程数，交错对比固定 8 线程。输出 timings.csv 和逐轮计时摘录。耗时为两段内部计算之和，不包含加载与采样。stdout_sha256 用于核对六次输出是否一致。
+
+## 实验三 · CPU、Vulkan、CUDA
+
+固定使用[官方 b13369 Windows x64 发布包](https://github.com/ggml-org/llama.cpp/releases/tag/b13369)，权重沿用实验一。把 Vulkan 包解压至 runtime，把下列两个 CUDA 包解压至同一 cuda124 目录。两个目录均与 llama.cpp 同级，不覆盖系统 DLL 或修改全局 PATH。使用 Get-FileHash 核对 SHA-256。
+
+|文件|SHA-256|
+|---|---|
+|llama-b13369-bin-win-vulkan-x64.zip|50d710aa1286c886586e8548b64f9c7d251babab5c20200aefb9ac81a057b471|
+|llama-b13369-bin-win-cuda-12.4-x64.zip|5cea8f6a0bd84b521732a3552a1d9292e7e0abc7ce98a71e9c7fa72dec6af2f1|
+|cudart-llama-bin-win-cuda-12.4-x64.zip|8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6|
+
+在父目录执行。先确认 Vulkan0、CUDA0 和 nvidia-smi 设备 0 都指向同一块 RTX 4060 Laptop。停止其他推理服务。
+
+~~~powershell
+.\runtime\llama-bench.exe --list-devices
+.\cuda124\llama-bench.exe --list-devices
+nvidia-smi -L
+.\.venv\Scripts\python.exe .\llama.cpp\course-qwen\backends.py
+# 最后一个参数填入本轮输出目录
+.\.venv\Scripts\python.exe .\llama.cpp\course-qwen\backend_summary.py results\backends-YYYYMMDD-HHMMSS
+~~~
+
+分析只依赖 Python 标准库和本目录下的脚本，可以对资料仓库中的原始数据目录运行。设备、模型或构建不匹配时脚本会退出。各轮 JSON 是 llama-bench 原始输出，TXT 摘录卸载日志，CSV 依次记录本地时间、整卡已用显存 MiB、温度 °C 和利用率百分比。分组按实际设备和卸载层数识别，CPU 使用 Vulkan 发行包的 CPU 路径。
