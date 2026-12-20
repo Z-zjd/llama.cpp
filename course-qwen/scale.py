@@ -29,10 +29,12 @@ def verify(size, download=False):
             raise ValueError(path.name)
 
 
-def quiz():
+def quiz(example=True):
     answers = []
     for q, expected in questions:
         prompt = "只写最终答案的阿拉伯数字。例如：问：1+2等于多少？答：3。问：" + q + "？答："
+        if not example:
+            prompt = prompt.replace("例如：问：1+2等于多少？答：3。", "")
         body = dict(messages=[dict(role="user",content=prompt)],temperature=0,
                     seed=42,max_tokens=24,cache_prompt=False)
         req = http.Request(URL+"/v1/chat/completions",json.dumps(body).encode(),
@@ -44,7 +46,7 @@ def quiz():
     return answers
 
 
-def session(folder, size, i):
+def session(folder, size, i, example=True):
     stem = f"{i}-{size}"
     cmd = ["cuda124/llama-server.exe","-m","scale6/"+MODELS[size]["filename"],
            "-dev","CUDA0","-ngl","99","-c","2048","-np","1","-t","8",
@@ -73,7 +75,7 @@ def session(folder, size, i):
             monitor.terminate()
             monitor.wait()
             if i==1:
-                answers = quiz()
+                answers = quiz(example)
                 (folder/(size+"-quiz.json")).write_text(json.dumps(answers,indent=2,ensure_ascii=False),encoding="utf8")
             print(stem, [round(r["timings"]["predicted_per_second"],2) for r in rows],flush=True)
         finally:
@@ -100,9 +102,16 @@ def check(info):
 if __name__=="__main__":
     for size in SIZES:
         verify(size, "--download" in sys.argv)
+    if "--control" in sys.argv:
+        control = Path(sys.argv[sys.argv.index("--control")+1])/"no-example"
+        control.mkdir()
+        for size in SIZES:
+            session(control, size, 1, example=False)
+        sys.exit()
     folder = ROOT/"results"/datetime.now().strftime("scale-%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
     print(folder.name,flush=True)
     for i in range(3):
         for size in SIZES[i:]+SIZES[:i]:
             session(folder,size,i+1)
+

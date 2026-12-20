@@ -99,3 +99,28 @@ $r = "results\kv-YYYYMMDD-HHMMSS"
 首步轮换启动 9 个本机临时服务，逐个停止，保留 JSONL 测量、启动摘录和 CSV 显卡采样。每次先以 256 tokens 预热，固定 8448 窗口和 64 个输出。脚本以随机种子 42 生成同源输入，单轮内各格式使用相同长度顺序。第二步独立调整窗口容量，使用 llama-completion 读取实际 KV 分配，不参与测速。最后一步只需原始归档，验证 63 次无前缀复用请求、21 个容量点和计时换算，再输出 summary.csv、summary.md、context.svg。
 
 输入是合成 token ID，不能据输出推断回答质量。不要将整卡峰值增量视为 KV 缓存本身。每次正式实验使用独立时间戳目录，复现实验时不要在已有归档上重跑容量采集。
+
+## 实验六 · 三种模型规模
+
+在包含 llama.cpp 的工作目录中操作。复用实验三的 b13369 cuda124 和 Python 3.12。需要 nvidia-smi、curl.exe，保证 CUDA0 与显卡 0 对应同一 RTX 4060，127.0.0.1:18259 空闲。三份模型共约 4 GB，均为 Unsloth 发布的 Qwen3 非 Base 版 Q4_K_M。源版本、名称、字节数和 SHA-256 见 scale_models.json。
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$src = ".\llama.cpp\course-qwen"
+& $py "$src\scale.py" --download
+# 将下行路径替换为本次输出目录
+& $py "$src\scale_summary.py" results\scale-YYYYMMDD-HHMMSS
+~~~
+
+--download 从固定 Hugging Face 版本下载缺失文件。也可手动放入 scale6 目录后省略此选项。已存在但校验不符的文件不会自动覆盖。本次使用 ModelScope 同名仓库镜像，经哈希核验。不要混入前几组的本地转换版。推理时依次启动本机服务，完成每个会话后退出。每轮三种规模循环换位，第一轮测速后附加固定小测。
+
+归档复核只需 Python 标准库，将 scale_summary.py 的目录参数换成资料仓库内对应目录即可。输入生成、流式计时沿用 kv_context.py，题目冻结于 scale_questions.py。runs.csv 同一会话两条记录共享一个显存增量，不应作为两次独立显存观测。
+
+可选的提示敏感性补测在主实验之后、汇总之前执行。将 $r 设置为本轮 results 目录，运行以下命令。
+
+~~~powershell
+& $py "$src\scale.py" --control $r
+& $py "$src\scale_summary.py" $r
+~~~
+
+补测只移除数字示例，沿用其余问答设置。no-example 目录保存各模型的独立会话，目录已存在时拒绝覆盖。补测会话的预热和测速不计入主实验，汇总脚本仅使用其设备记录和逐题结果。
