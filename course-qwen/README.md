@@ -65,3 +65,19 @@ nvidia-smi -L
 ~~~
 
 分析只依赖 Python 标准库和本目录下的脚本，可以对资料仓库中的原始数据目录运行。设备、模型或构建不匹配时脚本会退出。各轮 JSON 是 llama-bench 原始输出，TXT 摘录卸载日志，CSV 依次记录本地时间、整卡已用显存 MiB、温度 °C 和利用率百分比。分组按实际设备和卸载层数识别，CPU 使用 Vulkan 发行包的 CPU 路径。
+
+## 实验四 · CUDA 卸载层数
+
+沿用实验三的 cuda124 与实验一的 Q4_K_M。固定 8 线程，使用同一可执行文件，0 层显式指定 none。先校验模型 SHA-256，再按 0、16、28、8、24、4、20、12、29 和逆序各跑一轮。每档独立预热，pp256 和 tg64 分别重复三次。完成两轮后另行运行设备映射核验，避免核验负载干扰计时。
+
+~~~powershell
+$py = ".\.venv\Scripts\python.exe"
+$src = ".\llama.cpp\course-qwen"
+& $py "$src\offload.py"
+# 替换为本轮输出目录
+$r = "results\offload-YYYYMMDD-HHMMSS"
+& $py "$src\offload_map.py" $r
+& $py "$src\offload_summary.py" $r
+~~~
+
+已有完整归档可仅执行最后一步。脚本读取日志、计时 JSON 和整卡 CSV，分别保留日志概述和逐层分配，重算每组计时均值和标准差，生成 runs.csv、summary.md 和 throughput.svg。显存预算选择以两轮中较高的观测峰值增量为参考，不直接更改本机启动配置。
