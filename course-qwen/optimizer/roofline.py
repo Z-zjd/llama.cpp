@@ -317,13 +317,16 @@ def _boundary_svg(results: list[dict], phase_data: dict[str, dict]) -> str:
         # 上界参考线
         gpu_ceiling = next(r["roofline_ceiling_tokens_s"] for r in rows if r["backend"] == "cuda")
         cpu_bw = next(r["bandwidth_bound_tokens_s"] for r in rows if r["backend"] == "cpu")
-        for value, label, color, dash in (
-            (gpu_ceiling, f"GPU 上界 {gpu_ceiling:.1f}", "#9b2c2c", "6 4"),
-            (cpu_bw, f"CPU 带宽边界 {cpu_bw:.1f}", "#6b7280", "2 4"),
+        for value, label, color, dash, ly in (
+            (gpu_ceiling, f"GPU 上界 {gpu_ceiling:.1f}", "#9b2c2c", "6 4", top + 22),
+            (cpu_bw, f"CPU 带宽边界 {cpu_bw:.1f}", "#6b7280", "2 4", top + 170),
         ):
             x = xs(value)
             parts.append(f'<line x1="{x:.1f}" y1="{top + 10}" x2="{x:.1f}" y2="{top + 178}" stroke="{color}" stroke-width="1.6" stroke-dasharray="{dash}"/>')
-            parts.append(f'<text x="{x + 4:.1f}" y="{top + 24}" font-size="10.5" fill="{color}">{label}</text>')
+            if x > right - 150:
+                parts.append(f'<text x="{x - 4:.1f}" y="{ly}" text-anchor="end" font-size="10.5" fill="{color}">{label}</text>')
+            else:
+                parts.append(f'<text x="{x + 4:.1f}" y="{ly}" font-size="10.5" fill="{color}">{label}</text>')
         # 观测条形
         y = top + 38
         for backend in ("cpu", "vulkan", "cuda"):
