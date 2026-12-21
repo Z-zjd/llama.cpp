@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+from time import perf_counter_ns
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -48,8 +49,11 @@ FIELDS = (
     "oracle_metric",
     "gap_abs",
     "gap_pct",
-    "selection_time",
-    "evaluation_time",
+    "selection_ms",
+    "evaluation_stage",
+    "fixed_ngl",
+    "fixed_metric",
+    "gain_vs_fixed_pct",
     "code_commit",
 )
 
@@ -136,7 +140,9 @@ def cross_round_validation(
         for budget in budgets:
             if type(budget) is not int or budget < 0:
                 raise ValueError("budget 应为非负整数")
+            start = perf_counter_ns()
             chosen = _select(round_data[1], score1, budget)
+            elapsed_ms = (perf_counter_ns() - start) / 1e6
             oracle = _select(round_data[2], score2, budget)
             r1 = round_data[1][chosen]
             r2 = round_data[2][chosen]
@@ -179,8 +185,11 @@ def cross_round_validation(
                 "oracle_metric": round(oracle_metric, 4),
                 "gap_abs": round(gap_abs, 4),
                 "gap_pct": round(gap_pct, 3),
-                "selection_time": "round1",
-                "evaluation_time": "round2",
+                "selection_ms": elapsed_ms,
+                "evaluation_stage": "round2",
+                "fixed_ngl": 0,
+                "fixed_metric": round(score2[0], 4),
+                "gain_vs_fixed_pct": "" if over else round((actual_metric / score2[0] - 1) * 100, 3),
                 "code_commit": code_commit,
             }
             results.append(row)
@@ -252,6 +261,9 @@ def _md_summary(results: Sequence[dict], failures: Sequence[dict], code_commit: 
         " `round2_oracle` 是使用 round=2 数据事后选出的可行最优上界，仅作参考，不用于部署决策。",
         "- 0 层按预算约定记 0 MiB；`over_budget` 按第二轮观测增量是否超过预算判定。",
         "",
+        "- 固定策略始终使用 0 层卸载，预算增量按约定为零。收益按第二轮同目标指标相对固定值计算，超限不计收益。",
+        "- 耗时用 perf_counter_ns 测量单次第一轮查表选择，排除文件读取、预计算评分与第二轮评估，随机器负载变化。",
+        "",
         "## 全部验证结果",
         "",
     ]
@@ -260,16 +272,18 @@ def _md_summary(results: Sequence[dict], failures: Sequence[dict], code_commit: 
         lines += [
             f"### 目标 `{objective}`",
             "",
-            "|预算 MiB|第一轮选择|第一轮增量|第二轮实测增量|超预算|第二轮实测|第二轮事后最优|差距|差距%|",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "|预算 MiB|第一轮选择|第一轮增量|第二轮实测增量|超预算|固定0层|选参 ms|相对固定收益|第二轮实测|第二轮事后最优|差距|差距%|",
+            "|" + "---:|" * 12,
         ]
         for r in subset:
+            gain = "超限" if r["over_budget"] else f"{r['gain_vs_fixed_pct']:+.2f}%"
             metric_actual = r["actual_metric"]
             metric_oracle = r["oracle_metric"]
             unit = " token/s" if r["metric_name"] != "normalized_score" else ""
             lines.append(
                 f"|{r['budget_mib']}|{r['selection_ngl']} 层|{r['round1_delta_mib']:g} MiB|"
                 f"{r['round2_delta_mib']:g} MiB|{r['over_budget']}|"
+                f"{r['fixed_metric']:.3f}{unit}|{r['selection_ms']:.6f}|{gain}|"
                 f"{metric_actual:.3f}{unit}|{metric_oracle:.3f}{unit}（{r['round2_oracle_ngl']} 层）|"
                 f"{r['gap_abs']:+.3f}{unit}|{r['gap_pct']:+.2f}%|"
             )
@@ -285,7 +299,7 @@ def _md_summary(results: Sequence[dict], failures: Sequence[dict], code_commit: 
         lines += [
             "### 预算超限：保留安全余量",
             "",
-            "|目标|预算 MiB|第一轮选择|第一轮增量|第二轮增量|第二轮实测|第二轮事后最优|",
+            "|目标|预算 MiB|第一轮选择|第一轮增量|第二轮增量|固定0层|选参 ms|相对固定收益|第二轮实测|第二轮事后最优|",
             "|---|---:|---:|---:|---:|---:|---:|",
         ]
         for f in over_rows:
