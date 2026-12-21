@@ -126,10 +126,17 @@ class RooflineOutputTests(unittest.TestCase):
     def test_custom_peaks_can_be_supplied_for_remeasurement(self):
         with tempfile.TemporaryDirectory() as tmp:
             meta = build_roofline_outputs(
-                self.root, tmp, gpu_flops_tflops=14.56, gpu_bw_gbps=200.0,
+                self.root, tmp, gpu_flops_tflops=10, gpu_bw_gbps=200.0,
                 cpu_bw_gbps=60.0, cpu_flops_tflops=1.0, code_commit="custom",
             )
-            self.assertEqual(meta["gpu_ridge"], 72.8)
+            self.assertEqual(meta["gpu_ridge"], 50)
+            svg = (Path(tmp) / "roofline_gpu.svg").read_text(encoding="utf8")
+            self.assertIn("200 GB/s", svg)
+            self.assertIn("10 TFLOP/s", svg)
+            for name in ("summary.md", "peak_inputs.csv", "roofline_gpu.svg"):
+                text = (Path(tmp) / name).read_text(encoding="utf8")
+                for stale in ("256 GB/s", "14.56 TFLOP/s", "83.2 GB/s", "CPU 算力峰值缺口"):
+                    self.assertNotIn(stale, text, name)
             with (Path(tmp) / "roofline_results.csv").open(encoding="utf-8", newline="") as handle:
                 rows = list(csv.DictReader(handle))
             cpu_pp = next(r for r in rows if r["backend"] == "cpu" and r["phase"] == "pp256")
