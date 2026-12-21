@@ -24,7 +24,7 @@ $env:QWEN_DATA_ROOT = (Resolve-Path "Qwen3-Inference-Optimization-Docs/data").Pa
 |`optimizer.crossval`|第一轮选择、第二轮检验的跨轮外部验证与预算超限检测（与 v1 全量查表分开）|
 |`optimizer.quality`|数字问答复评规则（禁用 `eval`）、批量复评与人工复核清单|
 |`optimizer.bandwidth`|CPU 主存带宽测量（ctypes 调用 C 运行库 memcpy/memset/memcmp）|
-|`optimizer.gpu_bandwidth.cu`|RTX 4060 显存与 PCIe 带宽测量 CUDA 源程序（待组长同机运行）|
+|`optimizer.gpu_bandwidth.cu`|RTX 4060 显存与 PCIe 带宽测量 CUDA 源程序（备选 nvcc 路径）|
 |`optimizer.roofline`|实验三 Qwen3-1.7B Q4_K_M 的运算量/访存量建模、边界表与 SVG 图|
 
 ## 共享接口 v1
@@ -114,6 +114,15 @@ python -m optimizer.quality --data-root "$env:QWEN_DATA_ROOT" `
 
 ## 带宽测量
 
+正式采集使用 Windows x64、Python 3.12、RTX 4060 Laptop 和 NVIDIA 驱动。驱动直接编译 PTX，无需 nvcc。先配置上述 PYTHONPATH 与 QWEN_DATA_ROOT，再从双仓库的父目录运行。原始文件以独占方式创建，复测请使用新文件名。
+
+```powershell
+python -m optimizer.measure_machine bandwidth_new.json
+python -m optimizer.roofline --measurements bandwidth_new.json --data-root "$env:QWEN_DATA_ROOT" --out roofline_new --code-commit (git -C llama.cpp rev-parse --short=9 HEAD)
+```
+
+每项预热 10 次、采样 31 次。CPU 采用单线程 C 运行库。GPU 每个线程遍历 128 个 16 字节向量，读测试额外写出每线程 4 字节校验和，计时后校验读、写、复制和页锁定传输。GPU 使用 CUDA 事件计时。模型采用 CPU 和 GPU 的读取中位带宽，PCIe 单列。只将 measure_machine 的完整原始 JSON 传给 --measurements。
+
 ### CPU 主存
 
 ```powershell
@@ -122,7 +131,7 @@ python -m optimizer.bandwidth --working-set-mib 256 --repeats 5 --warmup 1
 
 默认每块缓冲区 256 MiB（两块共 512 MiB，大于常见 32 MiB L3），测量 copy（2N 字节）、write（N 字节）、read（比对两块缓冲区 2N 字节），先预热再多轮重复，JSON 保留字节计数、单位、每个样本耗时与环境。结果为应用层可复现估计，不是硬件标称峰值。
 
-### GPU 显存与 PCIe（待组长在 RTX 4060 同机运行）
+### GPU 显存与 PCIe（备选 nvcc 路径）
 
 在包含 `llama.cpp` 的父目录，使用 CUDA 12.4 工具链：
 
@@ -137,13 +146,13 @@ nvcc -O3 -arch=sm_89 course-qwen/optimizer/gpu_bandwidth.cu -o gpu_bandwidth.exe
 
 ```powershell
 python -m optimizer.roofline --data-root "$env:QWEN_DATA_ROOT" `
-  --out "$env:QWEN_DATA_ROOT/../analysis/optimizer/roofline" --code-commit <SHORT_SHA>
+  --measurements "$env:QWEN_DATA_ROOT/../analysis/optimizer/roofline/bandwidth_raw.json" --out roofline_replay --code-commit (git -C llama.cpp rev-parse --short=9 HEAD)
 ```
 
-默认使用标称值（GPU 14.56 TFLOP/s FP32、256 GB/s；CPU 仅带宽假设 83.2 GB/s，算力峰值标注缺口）；可用 `--gpu-flops-tflops`、`--gpu-bw-gbps`、`--cpu-bw-gbps`、`--cpu-flops-tflops` 在组长回传实测后重画。输出：
+默认使用标称值（GPU 14.56 TFLOP/s FP32、256 GB/s；CPU 仅带宽假设 83.2 GB/s，算力峰值标注缺口）；可用 `--gpu-flops-tflops`、`--gpu-bw-gbps`、`--cpu-bw-gbps`、`--cpu-flops-tflops` 进行假设分析。输出：
 
 * `model_inputs.csv`：模型结构、权重字节、实验 token 数与 KV/激活假设；
-* `peak_inputs.csv`：峰值/带宽数值、单位、状态（标称/假设/缺口）与来源；
+* `peak_inputs.csv`：峰值/带宽数值、单位、状态（实测/标称/假设/缺口）与来源；
 * `phase_model.csv`：pp256 与 tg64 的线性/注意力 FLOPs、权重读取、KV 写读、激活粗估、总字节与算术强度；
 * `roofline_results.csv`：各后端观测吞吐、上界 `P=min(P_peak, B×I)`、有效 FLOP/s、有效 GB/s、占上界比例与状态；
 * `roofline_gpu.svg`、`bandwidth_boundary.svg`：可重画 SVG；
@@ -162,4 +171,4 @@ python -m unittest discover -s course-qwen/optimizer/tests -v
 * 共享接口只覆盖实验四九档固定配置（Qwen3-1.7B、Q4_K_M、8 线程），九档之外的层数不外推。
 * 显存筛选是离线观测峰值，不是驱动硬限额；部署应保留安全余量（1280 MiB 案例）。
 * 质量复评的 9 条“待复核”未经人工确认，不得当作人工核验；扩展题库需要标注来源、答案与复核人。
-* 带宽实测与组长同机复测结果尚未回传；Roofline 图中的峰值/带宽为标称或假设值，不能写成实测瓶颈结论。
+* 正式报告使用实测读取带宽和标称 GPU FP32 峰值。模型受限区域不能直接证明硬件瓶颈。

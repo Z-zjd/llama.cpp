@@ -4,7 +4,7 @@
 * 运算量只统计线性投影 + 注意力打分/加权；每个乘加计 2 FLOPs（FP32 口径）。
 * 访存量分别统计权重读取、KV 写入、KV 读取（按因果长度累计的朴素上界）与层间隐状态读写粗估。
 * pp256 批量处理时权重只读一次（256 token 复用）；tg64 逐词生成时每 token 重读全部有效权重。
-* 峰值算力/带宽是标称参数而非实测；CPU FP32 峰值缺少可靠值时只画带宽边界并标注缺口。
+* 算力默认取标称值，带宽可由实测样本计算；CPU FP32 峰值缺少可靠值时只画带宽边界并标注缺口。
 * 输出：模型输入表、峰值输入表、阶段运算量/访存量表、结果表、JSON、SVG 图与 summary.md。
 """
 
@@ -14,6 +14,7 @@ import argparse
 import csv
 import json
 import math
+from statistics import median
 from pathlib import Path
 
 from .dataset import DataInvalid, DataMissing
@@ -218,7 +219,7 @@ def _roofline_svg(
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Arial, Microsoft YaHei, sans-serif" font-size="13" fill="#1f2937">',
         f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
         '<text x="46" y="34" font-size="20" font-weight="bold">RTX 4060 Laptop Roofline · Qwen3-1.7B Q4_K_M</text>',
-        '<text x="46" y="54" font-size="12" fill="#4b5563">峰值与带宽为模型输入（非实测）；点为实验三观测吞吐 × 估算运算量，有效 FLOP/s 为估算</text>',
+        '<text x="46" y="54" font-size="12" fill="#4b5563">输入参数来源见 peak_inputs.csv。观测点为实验三吞吐 × 估算运算量。</text>',
     ]
     # 网格与刻度
     for exp in range(int(x_min_exp), int(x_max_exp) + 1):
@@ -283,7 +284,7 @@ def _roofline_svg(
     # 图例
     lx, ly = 650, 90
     parts.append(f'<rect x="{lx - 8}" y="{ly - 20}" width="205" height="112" rx="6" fill="#f9fafb" stroke="#e5e7eb"/>')
-    parts.append(f'<line x1="{lx}" y1="{ly}" x2="{lx + 30}" y2="{ly}" stroke="#9b2c2c" stroke-width="2.5"/><text x="{lx + 38}" y="{ly + 4}" font-size="12">模型输入上界（未实测）</text>')
+    parts.append(f'<line x1="{lx}" y1="{ly}" x2="{lx + 30}" y2="{ly}" stroke="#9b2c2c" stroke-width="2.5"/><text x="{lx + 38}" y="{ly + 4}" font-size="12">模型上界</text>')
     parts.append(f'<circle cx="{lx + 10}" cy="{ly + 28}" r="5" fill="#1d4ed8"/><text x="{lx + 38}" y="{ly + 32}" font-size="12">CUDA 观测点</text>')
     parts.append(f'<rect x="{lx + 5}" y="{ly + 45}" width="10" height="10" fill="#0f766e"/><text x="{lx + 38}" y="{ly + 54}" font-size="12">Vulkan 观测点</text>')
     parts.append(f'<text x="{lx}" y="{ly + 78}" font-size="11" fill="#4b5563">CPU 上界另见</text>')
@@ -332,14 +333,51 @@ def _boundary_svg(results: list[dict], phase_data: dict[str, dict]) -> str:
         for backend in ("cpu", "vulkan", "cuda"):
             row = next(r for r in rows if r["backend"] == backend)
             value = row["observed_tokens_s"]
-            x0, x1 = xs(1.0), xs(value)
+            x0, x1 = float(left), xs(value)
             parts.append(f'<rect x="{x0:.1f}" y="{y}" width="{x1 - x0:.1f}" height="20" rx="3" fill="{colors[backend]}" opacity="0.86"/>')
             parts.append(f'<text x="{left - 12}" y="{y + 15}" text-anchor="end" font-size="12">{backend.upper()}</text>')
             parts.append(f'<text x="{min(x1 + 6, right - 30):.1f}" y="{y + 15}" font-size="11.5" fill="{colors[backend]}">{value:.1f}（{row["percent_of_ceiling"]:.1f}% 上界）</text>')
             y += 34
-    parts.append('<text x="440" y="545" text-anchor="middle" font-size="12">观测吞吐为实验三三轮均值；上界依赖模型输入峰值，不是实测带宽</text>')
+    parts.append('<text x="440" y="545" text-anchor="middle" font-size="12">观测吞吐为实验三三轮均值；上界由输入参数估算，百分比为观测吞吐与模型上界的比值</text>')
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
+
+
+def read_measurements(path):
+    """Recompute all eight medians from the fixed measure_machine protocol."""
+    data = json.loads(Path(path).read_text(encoding="utf8"))
+    sizes = {"copy": 512, "write": 256, "read": 512, "vram_read": 256,
+             "vram_copy": 512, "vram_write": 256, "pcie_h2d_pinned": 64, "pcie_d2h_pinned": 64}
+    rows = {}
+    try:
+        if not data["cpu"]["ok"] or data["gpu"]["validation"] != "passed":
+            raise ValueError("带宽校验未通过")
+        for device in ("cpu", "gpu"):
+            for sample in data[device]["results"]:
+                name = sample["pattern"].split()[0]
+                times = sample["timings_s"]
+                count = sizes[name] << 20
+                if (name in rows or sample["bytes_moved"] != count or len(times) != data["repeats"]
+                        or len(times) < 3 or not all(math.isfinite(t) and t > 0 for t in times)):
+                    raise ValueError(f"无效带宽样本 {name}")
+                elapsed = median(times)
+                rate = count / elapsed / 1e9
+                if not math.isclose(rate, sample["bandwidth_gbps"], abs_tol=0.001):
+                    raise ValueError(f"带宽与计时不一致 {name}")
+                rows[name] = dict(
+                    scope="CPU 主存" if device == "cpu" else ("PCIe" if name.startswith("pcie") else "GPU 显存"),
+                    device=data[device]["device"], pattern=name,
+                    working_set_mib=64 if name.startswith("pcie") else 256,
+                    bytes_moved=count, bytes_moved_basis="2N" if sizes[name] == 512 else "N",
+                    repeats=len(times), warmup=data["warmup"], measured_median_s=elapsed,
+                    measured_bandwidth_gbps=round(rate, 3), status="实测",
+                    method_or_command=data[device]["method"], environment=data["os"],
+                    notes=f"{Path(path).name} / {data['before']['time']}")
+    except (KeyError, TypeError, IndexError) as exc:
+        raise ValueError("原始计时格式无效") from exc
+    if rows.keys() != sizes.keys():
+        raise ValueError("缺少测试项")
+    return rows
 
 
 def build_roofline_outputs(
@@ -350,11 +388,16 @@ def build_roofline_outputs(
     gpu_bw_gbps: float = DEFAULT_GPU_BW_GBPS,
     cpu_bw_gbps: float = DEFAULT_CPU_BW_GBPS,
     cpu_flops_tflops: float = 0.0,
+    measurements: Path | str | None = None,
     code_commit: str = "",
 ) -> dict:
     root = Path(data_root)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    measured = read_measurements(measurements) if measurements else None
+    if measured:
+        gpu_bw_gbps = measured["vram_read"]["measured_bandwidth_gbps"]
+        cpu_bw_gbps = measured["read"]["measured_bandwidth_gbps"]
     if not all(math.isfinite(x) and x > 0 for x in (gpu_bw_gbps, cpu_bw_gbps, gpu_flops_tflops)) or not math.isfinite(cpu_flops_tflops) or cpu_flops_tflops < 0:
         raise ValueError("带宽与 GPU 算力必须为有限正数，CPU 算力可为零表示未知")
     weight_bytes = load_weight_bytes(root)
@@ -366,6 +409,11 @@ def build_roofline_outputs(
     gpu_status = "标称值，非实测" if gpu_flops_tflops == DEFAULT_GPU_FLOPS_TFLOPS else custom
     gpu_bw_status = "标称值，非实测" if gpu_bw_gbps == DEFAULT_GPU_BW_GBPS else custom
     cpu_bw_status = "双通道 DDR5-5200 假设，非实测" if cpu_bw_gbps == DEFAULT_CPU_BW_GBPS else custom
+    if measured:
+        gpu_bw_status = cpu_bw_status = "实测读带宽（中位数）"
+        cpu_source = Path(measurements).name + " / CPU memcmp"
+        gpu_source = Path(measurements).name + " / CUDA vram_read"
+        _write_csv(out / "bandwidth_measurements.csv", list(measured["read"]), list(measured.values()))
     cpu_status = custom if cpu_flops else "CPU 算力峰值缺口"
     cpu_ridge = cpu_flops / (cpu_bw_gbps * 1e9) if cpu_flops else None
     # 模型输入表
@@ -398,7 +446,7 @@ def build_roofline_outputs(
             "peak_flops_source": "3072 CUDA cores × 2 × 2.37 GHz = 14.56 TFLOP/s（NVIDIA 规格上限加速频率）" if gpu_status != custom else "调用者提供",
             "peak_bandwidth_gbps": _fmt_num(gpu_bw_gbps),
             "peak_bandwidth_status": gpu_bw_status,
-            "peak_bandwidth_source": "128-bit GDDR6，256 GB/s 标称" if gpu_bw_status != custom else "调用者提供",
+            "peak_bandwidth_source": gpu_source if measured else ("128-bit GDDR6，256 GB/s 标称" if gpu_bw_status != custom else "调用者提供"),
             "ridge_point_flop_per_byte": _fmt_num((gpu_flops / (gpu_bw_gbps * 1e9)) if gpu_flops else ""),
             "note": "Q4_K_M 实际内核可能使用整数/张量指令；FP32 峰值只与本文 2×MAC 的 FLOP 口径配套，不等于内核可达峰值",
         },
@@ -411,7 +459,7 @@ def build_roofline_outputs(
             "peak_flops_source": "未估计，不把猜测值写成峰值" if cpu_status != custom else "调用者提供",
             "peak_bandwidth_gbps": _fmt_num(cpu_bw_gbps),
             "peak_bandwidth_status": cpu_bw_status,
-            "peak_bandwidth_source": "假设双通道 DDR5-5200：2×8×5200 MT/s ≈ 83.2 GB/s" if cpu_bw_status != custom else "调用者提供",
+            "peak_bandwidth_source": cpu_source if measured else ("假设双通道 DDR5-5200：2×8×5200 MT/s ≈ 83.2 GB/s" if cpu_bw_status != custom else "调用者提供"),
             "ridge_point_flop_per_byte": _fmt_num(cpu_ridge) if cpu_ridge else "",
             "note": "按输入峰值建模" if cpu_flops else "仅计算带宽边界",
         },
@@ -464,7 +512,7 @@ def build_roofline_outputs(
                 peak_note = "模型输入峰值，非实测"
             else:
                 limiting = "带宽上界（Roofline）"
-                peak_note = "模型输入带宽，非实测"
+                peak_note = cpu_bw_status if is_cpu else gpu_bw_status
             achieved_flops = observed_tps * flops_per_token
             achieved_bw = observed_tps * bytes_per_token
             results.append({
@@ -479,7 +527,9 @@ def build_roofline_outputs(
                 "flops_per_token": round(flops_per_token, 3),
                 "bytes_per_token": round(bytes_per_token, 3),
                 "peak_flops_tflops_nominal": round(pflops / 1e12, 4) if pflops else "",
-                "peak_bandwidth_gbps_nominal": round(bw / 1e9, 3),
+                "peak_bandwidth_gbps_nominal": "" if measured else round(bw / 1e9, 3),
+                "bandwidth_gbps_input": round(bw / 1e9, 3),
+                "bandwidth_status": cpu_bw_status if is_cpu else gpu_bw_status,
                 "compute_bound_tokens_s": round(compute_bound, 3) if compute_bound is not None else "",
                 "bandwidth_bound_tokens_s": round(bw_bound, 3),
                 "roofline_ceiling_tokens_s": round(ceiling, 3),
@@ -524,7 +574,8 @@ def build_roofline_outputs(
         "",
         f"- 代码提交：`{code_commit or '未标注'}`",
         f"- 只读数据源：`{BACKENDS_RELATIVE}`（实验三三轮吞吐）、`{MANIFEST_RELATIVE}`（Q4_K_M 文件字节数）。",
-        "- 所有峰值/带宽均为**标称或自定义输入，非实测**；实测带宽栏留空，待组长在 RTX 4060 实验机回传。",
+        ("- 主存和显存采用同机读带宽中位数。PCIe 单向结果独立列出，不代入设备本地访存项。"
+         if measured else "- 带宽为标称或自定义输入，未关联原始计时。"),
         "",
         "## 运算量与访存量假设",
         "",
@@ -561,9 +612,9 @@ def build_roofline_outputs(
         )
     lines += [
         "",
-        "## 峰值参数（模型输入，非实测）",
+        "## 带宽与算力输入",
         "",
-        "|设备|用途|算力峰值|算力状态|带宽峰值|带宽状态|拐点 FLOP/B|",
+        "|设备|用途|算力峰值|算力状态|输入带宽|带宽状态|拐点 FLOP/B|",
         "|---|---|---|---|---|---|---:|",
         f"|RTX 4060 Laptop|CUDA/Vulkan|{gpu_flops_tflops:g} TFLOP/s（FP32）|{gpu_status}|{gpu_bw_gbps:g} GB/s|{gpu_bw_status}|"
         + (f"{gpu_flops / (gpu_bw_gbps * 1e9):.1f}" if gpu_flops else "") + "|",
@@ -595,8 +646,8 @@ def build_roofline_outputs(
         "差距可能来自解量化、内核效率、同步或 KV 访问。缺少硬件计数器，不能把某个原因写成已确认瓶颈。",
         "- 观测有效 FLOP/s 由 tokens/s × 估算 FLOPs/token 得到，不是把 token/s 直接当 FLOP/s；"
         "token/s 本身不能与 FLOP/s 比较。",
-        "- 模型带宽与实测记录分开保存；`bandwidth_measurements.csv` 中实测栏待组长在 RTX 4060 实验机运行 "
-        "`bandwidth.py` 与 `gpu_bandwidth.cu` 后回填，再替换本模型中的峰值参数重画。",
+        "- 算力上限与读取带宽分别取值。CPU 单线程微基准可能低估多线程可用带宽，不宜视为硬件极限。",
+
         "- 其他局限：llama.cpp 的 Q4_K_M 内核与量化解包、Flash Attention/缓存复用、批处理分块、频率/功耗波动、"
         "驱动与运行包版本均未建模；KV 读取按朴素上界计入，可能高估 DRAM 流量；注意力 FLOPs 未折半。"
         "结论仅适用于实验三的 Qwen3-1.7B Q4_K_M、pp256 与 tg64、8 线程配置。",
@@ -607,8 +658,9 @@ def build_roofline_outputs(
         "",
         "![带宽边界与观测吞吐](bandwidth_boundary.svg)",
         "",
-        "复算命令：`python -m optimizer.roofline --data-root <DATA_ROOT> --out <OUT_DIR> --code-commit <SHORT_SHA>`；"
-        "可用 `--gpu-flops-tflops/--gpu-bw-gbps/--cpu-bw-gbps/--cpu-flops-tflops` 替换实测或确认后的峰值。",
+        "复算命令：" + "`python -m optimizer.roofline --data-root <DATA_ROOT> --out <OUT_DIR> --code-commit <SHORT_SHA>"
+        + (" --measurements <RAW_DIR>/" + Path(measurements).name if measured else "") + "`",
+
         "",
     ]
     (out / "summary.md").write_text("\n".join(lines), encoding="utf-8")
@@ -620,7 +672,7 @@ def build_roofline_outputs(
         "tg64_ai": round(tg["arithmetic_intensity"], 3),
         "gpu_ridge": round(gpu_flops / (gpu_bw_gbps * 1e9), 3) if gpu_flops else None,
         "results": len(results),
-        "peaks_status": "nominal_or_assumed_not_measured" if custom not in (gpu_status, cpu_status, gpu_bw_status, cpu_bw_status) else "custom_unverified",
+        "peaks_status": "measured_read_bandwidth_model_compute" if measured else "nominal_or_assumed_not_measured" if custom not in (gpu_status, cpu_status, gpu_bw_status, cpu_bw_status) else "custom_unverified",
     }
     (out / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return metadata
@@ -633,6 +685,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--data-root", required=True, help="资料仓库 data/ 目录")
     parser.add_argument("--out", required=True, help="输出目录（analysis/optimizer/roofline）")
+    parser.add_argument("--measurements", help="measure_machine 原始 JSON，覆盖两个带宽参数")
     parser.add_argument("--gpu-flops-tflops", type=float, default=DEFAULT_GPU_FLOPS_TFLOPS,
                         help="RTX 4060 Laptop FP32 标称峰值 TFLOP/s（默认 14.56）")
     parser.add_argument("--gpu-bw-gbps", type=float, default=DEFAULT_GPU_BW_GBPS,
@@ -648,6 +701,7 @@ def main(argv: list[str] | None = None) -> int:
             args.data_root,
             args.out,
             gpu_flops_tflops=args.gpu_flops_tflops,
+            measurements=args.measurements,
             gpu_bw_gbps=args.gpu_bw_gbps,
             cpu_bw_gbps=args.cpu_bw_gbps,
             cpu_flops_tflops=args.cpu_flops_tflops,

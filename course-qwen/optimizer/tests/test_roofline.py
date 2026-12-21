@@ -123,6 +123,24 @@ class RooflineOutputTests(unittest.TestCase):
             self.assertEqual(model["weight_bytes"], 1_282_445_408)
             self.assertEqual(model["code_commit"], "abc1234")
 
+    def test_machine_samples(self):
+        raw = self.root.parent / "analysis/optimizer/roofline/bandwidth_raw.json"
+        if not raw.exists():
+            self.skipTest("需要同机带宽记录")
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = build_roofline_outputs(self.root, tmp, measurements=raw)
+            self.assertEqual(meta["peaks_status"], "measured_read_bandwidth_model_compute")
+            with (Path(tmp) / "bandwidth_measurements.csv").open(encoding="utf8") as stream:
+                rates = {r["pattern"]: float(r["measured_bandwidth_gbps"]) for r in csv.DictReader(stream)}
+            self.assertEqual(len(rates), 8)
+            self.assertAlmostEqual(meta["gpu_ridge"], 14560 / rates["vram_read"], places=3)
+            data = json.loads(raw.read_text(encoding="utf8"))
+            data["gpu"]["results"][0]["timings_s"][0] = -1
+            bad = Path(tmp) / "bad.json"
+            bad.write_text(json.dumps(data), encoding="utf8")
+            with self.assertRaises(ValueError):
+                build_roofline_outputs(self.root, tmp, measurements=bad)
+
     def test_custom_peaks_can_be_supplied_for_remeasurement(self):
         with tempfile.TemporaryDirectory() as tmp:
             meta = build_roofline_outputs(
