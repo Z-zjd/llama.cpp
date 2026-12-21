@@ -61,6 +61,28 @@ class ReviewRuleTests(unittest.TestCase):
             self.assertTrue(result["evidence"])
         return result
 
+    def test_units_and_alternatives(self):
+        self.assertVerdict(2, 8, "8字节", "错误")
+        self.assertVerdict(2, 8, "8 bits", "正确")
+        self.assertVerdict(9, 20, "20个周期", "错误")
+        self.assertVerdict(1, 1024, "512 或 1024", "待复核")
+
+    def test_keep_review(self):
+        root = repo_data_root()
+        if not root:
+            self.skipTest("需要实验数据")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "manual_review.csv"
+            write_quality_artifacts(root, folder)
+            with path.open(encoding="utf8", newline="") as stream:
+                rows = list(csv.reader(stream))
+            rows[1][-3:] = ["错误", "test", "已复核"]
+            with path.open("w", encoding="utf8", newline="") as stream:
+                csv.writer(stream).writerows(rows)
+            write_quality_artifacts(root, folder)
+            with path.open(encoding="utf8", newline="") as stream:
+                self.assertEqual(list(csv.reader(stream)), rows)
+
     def test_positive_equivalents(self):
         self.assertVerdict(1, 1024, "1024", "正确")
         self.assertVerdict(1, 1024, "1024 字节", "正确")

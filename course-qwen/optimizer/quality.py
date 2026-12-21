@@ -312,11 +312,11 @@ def unit_info(unit: str | None) -> tuple[str, float]:
     key = unit.strip().lower().replace(" ", "")
     if not key:
         return ("none", 1.0)
-    if key.startswith("亿"):
+    if key in {"亿", "亿周期", "亿个周期"}:
         return ("yi", 1.0)
     if key in _BYTE_UNITS:
         return ("bytes", float(_BYTE_UNITS[key]))
-    if key in {"位", "bit", "bits"}:
+    if key in {"位", "比特", "bit", "bits"}:
         return ("bits", 1.0)
     if key in {"个周期", "周期", "cycles", "cycle"}:
         return ("cycles", 1.0)
@@ -386,7 +386,9 @@ def _quantity_equals(q: Quantity, qno: int, expected: float, output: str) -> tup
         if unit_dim == "yi":
             ok = close(q.value, expected)
             return ok, f"单位“亿”下数值 {q.value:g} 与期望 {expected:g} " + ("一致" if ok else "不一致")
-        if abs(q.value) >= 1e8:
+        if unit_dim not in {"cycles", "none"}:
+            return False, f"单位 {q.unit} 与周期数不符"
+        if unit_dim == "cycles" or abs(q.value) >= 1e8:
             converted = q.value / 1e8
             ok = close(converted, expected)
             note = f"按 1 亿=10^8 换算：{q.value:g} 周期 = {converted:g} 亿周期，与期望 {expected:g} "
@@ -416,6 +418,14 @@ def _quantity_equals(q: Quantity, qno: int, expected: float, output: str) -> tup
         return False, f"单位“{q.unit}”与题目要求的字节量纲不一致，数值 {q.value:g} 不能直接判对"
 
     ok = close(q.value, expected)
+    allowed = {
+        2: {"位", "比特", "bit", "bits"}, 8: {"行", "个", "条"},
+        10: {"周期", "个周期", "cpi"}, 16: {"倍"},
+    }
+    if qno in (12, 13, 15):
+        allowed[qno] = allowed[2]
+    if q.unit and q.unit.lower() not in allowed.get(qno, set()):
+        return False, f"单位 {q.unit} 与题目要求不符"
     unit_note = f"（单位“{q.unit}”按数值比较）" if q.unit else ""
     return ok, f"数值 {q.value:g}{unit_note} 与期望 {expected:g} " + ("一致" if ok else "不一致")
 
@@ -482,6 +492,9 @@ def evaluate_output(question_no: int, expected: float, output: str) -> dict:
 
     clean = _strip_markup(text)
     norm = normalize_math(clean)
+
+    if re.search(r"\d\s*(?:字节|位|行|个周期|[a-z]+)?\s*(?:或(?:者)?|\bor\b|还是|、)\s*[-+]?\d", norm, re.I):
+        return _pending("出现多个候选答案", "未指定唯一结论，需人工判断。")
 
     # P1：明显截断的结尾（运算符、括号、冒号或悬空 LaTeX）。
     if _TRUNC_TAIL_RE.search(norm):
@@ -815,7 +828,7 @@ def build_summary(records: list[dict], code_commit: str = "") -> str:
         )
     lines += [
         "",
-        "未复核项已另存 `manual_review.csv`，其中“人工复核结论”“复核人”“复核状态”保持待填/未复核，"
+        "未复核项已另存 `manual_review.csv`，重跑保留匹配项的人工结论、复核人和状态，统计只计自动判定，"
         "不得把 AI 初评当作人工核验结论。",
         "",
         "## 规则与复算",
@@ -842,10 +855,6 @@ def write_quality_artifacts(
     records = review_dataset(data_root, code_commit=code_commit)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "quality_review.json").write_text(
-        json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    _write_csv(out / "quality_review.csv", REVIEW_COLUMNS, records)
     pending = [r for r in records if r["复评判定"] == "待复核"]
     manual_rows = [
         {
@@ -856,7 +865,41 @@ def write_quality_artifacts(
         }
         for r in pending
     ]
-    _write_csv(out / "manual_review.csv", MANUAL_COLUMNS, manual_rows)
+    manual = out / "manual_review.csv"
+    if manual.exists():
+        def identity(row):
+            return tuple(str(row[field]) for field in
+                         ("source", "模型", "精度", "提示版本", "题号", "question", "expected", "output"))
+
+        current = {identity(row): row for row in manual_rows}
+        seen = set()
+        with manual.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            if reader.fieldnames != list(MANUAL_COLUMNS):
+                raise QualityDataError("人工复核表列名变化，请先备份并核对")
+            for old in reader:
+                key = identity(old)
+                if key in seen or None in old or None in old.values():
+                    raise QualityDataError("人工复核表存在重复或残缺记录，停止覆盖")
+                seen.add(key)
+                fields = ("人工复核结论", "复核人", "复核状态")
+                if key in current:
+                    current[key].update({field: old[field] for field in fields})
+                elif old["人工复核结论"] or old["复核人"] or old["复核状态"] != "未复核":
+                    raise QualityDataError("已填写记录与新待复核项不匹配，请先归档原表或更换输出目录")
+
+    (out / "quality_review.json").write_text(
+        json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    _write_csv(out / "quality_review.csv", REVIEW_COLUMNS, records)
+    from tempfile import NamedTemporaryFile
+    with NamedTemporaryFile(dir=out, delete=False) as handle:
+        tmp = Path(handle.name)
+    try:
+        _write_csv(tmp, MANUAL_COLUMNS, manual_rows)
+        tmp.replace(manual)
+    finally:
+        tmp.unlink(missing_ok=True)
     summary = build_summary(records, code_commit)
     (out / "summary.md").write_text(summary, encoding="utf-8")
     stats = _stats(records)
