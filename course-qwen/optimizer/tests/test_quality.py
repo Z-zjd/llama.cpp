@@ -79,6 +79,10 @@ class ReviewRuleTests(unittest.TestCase):
             rows[1][-3:] = ["错误", "test", "已复核"]
             with path.open("w", encoding="utf8", newline="") as stream:
                 csv.writer(stream).writerows(rows)
+            # Simulate a clean Git for Windows checkout of the multi-line CSV.
+            with path.open(newline="", encoding="utf8") as stream:
+                raw = stream.read()
+            path.write_bytes(raw.replace("\r\n", "\n").replace("\n", "\r\n").encode())
             meta = write_quality_artifacts(root, folder)
             self.assertEqual(meta["final"]["reviewed"], 1)
             self.assertEqual(meta["final"]["wrong"], meta["wrong"] + 1)

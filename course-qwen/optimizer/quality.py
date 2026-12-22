@@ -892,7 +892,8 @@ def write_quality_artifacts(
     manual = out / "manual_review.csv"
     if manual.exists():
         def identity(row):
-            return tuple(str(row[field]) for field in
+            # Git autocrlf can change embedded CSV newlines without changing the answer.
+            return tuple(str(row[field]).replace("\r\n", "\n") for field in
                          ("source", "模型", "精度", "提示版本", "题号", "question", "expected", "output"))
 
         current = {identity(row): row for row in manual_rows}
