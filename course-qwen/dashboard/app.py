@@ -81,6 +81,9 @@ def main() -> None:
         st.session_state["nav_label"] = PAGE_LABEL_BY_ID[query_page]
         st.session_state["_applied_query_page"] = query_page
 
+    if "next_page" in st.session_state:
+        st.session_state["nav_label"] = st.session_state.pop("next_page")
+
     if "data_root_input" not in st.session_state:
         st.session_state["data_root_input"] = str(auto_root) if auto_root else ""
 
@@ -115,6 +118,12 @@ def main() -> None:
 
     override = str(st.session_state.get("data_root_override", "") or "").strip()
     active_root = paths.normalize_root(override) if override else auto_root
+    # A recommendation and its handoff belong to one archive only.
+    source = str(active_root) if active_root else None
+    if st.session_state.get("active_archive") != source:
+        st.session_state.pop("recommend_last", None)
+        st.session_state.pop("runner_pending_spec", None)
+        st.session_state["active_archive"] = source
     if active_root is None:
         st.sidebar.warning("未找到数据目录：请手动输入资料仓库 data/ 的本地路径并应用。")
     elif Path(active_root).is_dir():

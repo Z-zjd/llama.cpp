@@ -43,11 +43,53 @@ class TestPages(unittest.TestCase):
         at.run()
         return at
 
+    def test_switch_source_clears_recommendation(self):
+        at = self._app(dict(NAV_ITEMS)["recommend"])
+        at.button(key="recommend_run").click().run()
+        self.assertTrue(at.success)
+        with tempfile.TemporaryDirectory() as empty:
+            at.text_input(key="data_root_input").set_value(empty)
+            at.button(key="apply_data_root_btn").click().run()
+            self.assertFalse(at.exception)
+            self.assertFalse(at.success)
+            self.assertNotIn("recommend_to_runner", [b.key for b in at.button])
+            at.button(key="recommend_run").click().run()
+            self.assertTrue(any("DATA_MISSING" in e.value for e in at.error))
+
+    def test_recommend_handoff(self):
+        at = self._app(dict(NAV_ITEMS)["recommend"])
+        at.button(key="recommend_run").click().run()
+        at.button(key="recommend_to_runner").click().run()
+        self.assertFalse(at.exception)
+        self.assertEqual(at.selectbox(key="run_backend").value, "cuda")
+        self.assertEqual(at.selectbox(key="run_ngl").value, 24)
+
+    def test_runner_with_registered_files(self):
+        from services.runner import JobManager, DEFAULT_REGISTRY
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in [s.exe_rel for s in DEFAULT_REGISTRY.scripts.values()] + list(DEFAULT_REGISTRY.models.values()):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).touch()
+            manager = JobManager(cache_dir=root / "cache", workspace_root=root)
+            with mock.patch("views.runner._get_manager", return_value=manager):
+                at = self._app(dict(NAV_ITEMS)["runner"])
+                self.assertFalse(at.exception)
+                self.assertFalse(next(b for b in at.button if b.label.startswith("启动测速")).proto.disabled)
+                self.assertEqual(manager.list_jobs(), [])
+
     def test_all_pages_no_exception(self):
         labels = dict(NAV_ITEMS)
         for page_id, label in NAV_ITEMS:
             with self.subTest(page=page_id):
-                at = self._app(label)
+                if page_id == "runner":
+                    from services.runner import JobManager
+                    with tempfile.TemporaryDirectory() as tmp:
+                        manager = JobManager(cache_dir=tmp, workspace_root=tmp)
+                        with mock.patch("views.runner._get_manager", return_value=manager):
+                            at = self._app(label)
+                else:
+                    at = self._app(label)
                 exceptions = [str(e.value) for e in at.exception]
                 self.assertEqual(exceptions, [], f"{page_id} 抛出异常：{exceptions}")
                 self.assertGreaterEqual(len(at.title), 1)

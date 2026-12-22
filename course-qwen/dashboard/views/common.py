@@ -43,7 +43,7 @@ def go_to(page_id: str) -> None:
     label = PAGE_LABEL_BY_ID.get(page_id)
     if label is None:
         return
-    st.session_state["nav_label"] = label
+    st.session_state["next_page"] = label
     try:
         st.query_params["page"] = page_id
     except Exception:
