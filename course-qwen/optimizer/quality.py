@@ -746,18 +746,42 @@ def _fmt_rate(value: float) -> str:
     return f"{value * 100:.1f}%"
 
 
-def build_summary(records: list[dict], code_commit: str = "") -> str:
+def final_counts(records, manual_rows):
+    stats = _stats(records)
+    passed = failed = 0
+    for row in manual_rows:
+        if row["复核状态"] != "已复核":
+            continue
+        verdict = row["人工复核结论"]
+        if not row["复核人"].strip() or verdict not in ("通过", "正确", "不通过", "错误"):
+            raise QualityDataError("已复核记录需填写复核人和有效结论")
+        if verdict in ("通过", "正确"):
+            passed += 1
+        else:
+            failed += 1
+    return dict(reviewed=passed + failed, correct=stats["correct"] + passed,
+                wrong=stats["wrong"] + failed, pending=stats["pending"] - passed - failed)
+
+
+def build_summary(records: list[dict], code_commit: str = "", manual_rows=()) -> str:
+    final = final_counts(records, manual_rows)
     lines = [
         "# 数字问答复评汇总",
         "",
         f"- 代码提交：`{code_commit or '未标注'}`",
         "- 原始答案只读；复评结果追加字段并单独归档，不覆盖 `data/` 下任何原文件。",
         "- 严格判定＝原始 `correct`（仅接受纯数字字符串）；复评判定分为“正确 / 错误 / 待复核”。"
-        " 待复核项尚未人工确认，不计入复评通过数。",
+        " 分组统计保留自动初评，人工结论计入下方汇总。",
         "- 数据来源：实验一 `quant-20261220-194812` 五份 `*-quiz.json`（80 条）；"
         "实验六 `scale-20261220-204428` 根目录与 `no-example/` 六份 `*-quiz.json`（96 条）。两组模型来源与提示分别汇总。",
         "",
-        "## 分组统计",
+        "## 合并人工复核后的统计",
+        "",
+        f"已复核 {final['reviewed']} 条。通过 {final['correct']} 条，不通过 {final['wrong']} 条，"
+        f"待复核 {final['pending']} 条，共 {len(records)} 条。"
+        f"通过率 {final['correct'] / max(len(records), 1):.2%}。",
+        "",
+        "## 自动初评分组统计",
         "",
         "|分组|模型|精度|提示|严格通过|严格通过率|复评通过|复评通过率|待复核|错误|分母|",
         "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -810,9 +834,9 @@ def build_summary(records: list[dict], code_commit: str = "") -> str:
         "- 原始严格规则把附带单位或解释的回答计错；复评只对明确、无歧义的最终数值做单位/标点/白名单等价判断，"
         "对截断或冲突样本保留待复核。",
         "",
-        "## 未复核项单列（待人工确认）",
+        "## 人工复核清单" if final["reviewed"] else "## 未复核项单列（待人工确认）",
         "",
-        f"共 {sum(1 for r in records if r['复评判定'] == '待复核')} 条，均未做人工核验，下面仅列 AI 初评结果与原因：",
+        "以下保留自动转交原因，逐条人工结论见 [manual_review.csv](manual_review.csv)。",
         "",
         "|来源|模型|精度|提示|题号|输出（截取）|期望|待复核原因|",
         "|---|---|---|---|---:|---|---:|---|",
@@ -828,7 +852,7 @@ def build_summary(records: list[dict], code_commit: str = "") -> str:
         )
     lines += [
         "",
-        "未复核项已另存 `manual_review.csv`，重跑保留匹配项的人工结论、复核人和状态，统计只计自动判定，"
+        "复算时保留匹配项的人工结论、复核人和状态。"
         "不得把 AI 初评当作人工核验结论。",
         "",
         "## 规则与复算",
@@ -888,6 +912,7 @@ def write_quality_artifacts(
                 elif old["人工复核结论"] or old["复核人"] or old["复核状态"] != "未复核":
                     raise QualityDataError("已填写记录与新待复核项不匹配，请先归档原表或更换输出目录")
 
+    summary = build_summary(records, code_commit, manual_rows)
     (out / "quality_review.json").write_text(
         json.dumps(records, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -900,7 +925,6 @@ def write_quality_artifacts(
         tmp.replace(manual)
     finally:
         tmp.unlink(missing_ok=True)
-    summary = build_summary(records, code_commit)
     (out / "summary.md").write_text(summary, encoding="utf-8")
     stats = _stats(records)
     metadata = {
@@ -911,6 +935,7 @@ def write_quality_artifacts(
         "review_correct": stats["correct"],
         "pending": stats["pending"],
         "wrong": stats["wrong"],
+        "final": final_counts(records, manual_rows),
     }
     (out / "metadata.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

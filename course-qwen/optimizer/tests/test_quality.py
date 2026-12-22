@@ -79,7 +79,11 @@ class ReviewRuleTests(unittest.TestCase):
             rows[1][-3:] = ["错误", "test", "已复核"]
             with path.open("w", encoding="utf8", newline="") as stream:
                 csv.writer(stream).writerows(rows)
-            write_quality_artifacts(root, folder)
+            meta = write_quality_artifacts(root, folder)
+            self.assertEqual(meta["final"]["reviewed"], 1)
+            self.assertEqual(meta["final"]["wrong"], meta["wrong"] + 1)
+            self.assertEqual(meta["final"]["pending"], meta["pending"] - 1)
+            self.assertIn("已复核 1 条", (path.parent / "summary.md").read_text(encoding="utf8"))
             with path.open(encoding="utf8", newline="") as stream:
                 self.assertEqual(list(csv.reader(stream)), rows)
 
