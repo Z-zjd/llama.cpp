@@ -22,6 +22,8 @@ from typing import Any, Iterator
 
 import psutil
 
+from services.results import parse_result
+
 from .storage import default_cache_dir
 
 try:  # Windows 文件锁
@@ -492,6 +494,12 @@ class JobManager:
                         job["returncode"] = int(code)
                         job["ended_at"] = now
                         job.pop("status_note", None)
+                        if code == 0:
+                            try:
+                                parse_result(job["output_dir"])
+                            except (OSError, ValueError, TypeError) as exc:
+                                job["status"] = "failed"
+                                job["status_note"] = f"测速结果无效：{exc}"
                         try:
                             self._write_job(job)
                         except OSError:
@@ -632,14 +640,11 @@ class JobManager:
             proc: subprocess.Popen | None = None
             try:
                 log_handle = log_path.open("wb")
-                proc = subprocess.Popen(
-                    preview["command"],
-                    cwd=preview["cwd"],
-                    shell=False,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_handle,
-                    stderr=subprocess.STDOUT,
-                )
+                with (out_dir / "result.json").open("wb") as result_file:
+                    proc = subprocess.Popen(
+                        preview["command"], cwd=preview["cwd"], shell=False,
+                        stdin=subprocess.DEVNULL, stdout=result_file, stderr=log_handle,
+                    )
             except OSError as exc:
                 if log_handle is not None:
                     try:
@@ -650,6 +655,7 @@ class JobManager:
                     _terminate_popen(proc)
                 try:
                     (out_dir / "run.log").unlink(missing_ok=True)
+                    (out_dir / "result.json").unlink(missing_ok=True)
                     out_dir.rmdir()
                 except OSError:
                     pass
@@ -687,6 +693,7 @@ class JobManager:
                     pass
                 try:
                     (out_dir / "run.log").unlink(missing_ok=True)
+                    (out_dir / "result.json").unlink(missing_ok=True)
                     out_dir.rmdir()
                 except OSError:
                     pass

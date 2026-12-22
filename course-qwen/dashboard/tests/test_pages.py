@@ -56,6 +56,38 @@ class TestPages(unittest.TestCase):
             at.button(key="recommend_run").click().run()
             self.assertTrue(any("DATA_MISSING" in e.value for e in at.error))
 
+    @unittest.skipUnless(os.getenv("QWEN_RUN_BENCH") == "1", "需显式启用本机测速")
+    def test_hardware_round_trip(self):
+        import json
+        import time
+        from views.runner import _get_manager
+        for backend in ("cpu", "cuda"):
+            if backend == "cpu":
+                at = self._app(dict(NAV_ITEMS)["runner"])
+            else:
+                at = self._app(dict(NAV_ITEMS)["recommend"])
+                at.button(key="recommend_run").click().run()
+                at.button(key="recommend_to_runner").click().run()
+            self.assertEqual(at.selectbox(key="run_backend").value, backend)
+            at.button(key="runner_start").click().run()
+            manager = _get_manager()
+            deadline = time.monotonic() + 120
+            while manager.running_job():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.25)
+            at.run()
+            self.assertFalse(at.exception)
+            job = next(j for j in manager.list_jobs() if j["spec"]["backend"] == backend)
+            self.assertEqual(job["status"], "completed", job)
+            self.assertEqual(job["spec"]["ngl"], 24 if backend == "cuda" else 0)
+            rows = json.loads((Path(job["output_dir"]) / "result.json").read_text(encoding="utf8"))
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(Path(job["log_path"]).exists())
+            self.assertGreaterEqual(len(at.get("plotly_chart")), 2)
+            for row in rows:
+                self.assertIn(format(row["avg_ts"], ".3f"), [m.value for m in at.metric])
+                print(backend, row["n_prompt"], row["n_gen"], row["avg_ts"], row["samples_ts"])
+
     def test_recommend_handoff(self):
         at = self._app(dict(NAV_ITEMS)["recommend"])
         at.button(key="recommend_run").click().run()

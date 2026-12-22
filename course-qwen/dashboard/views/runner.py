@@ -7,6 +7,9 @@ import threading
 from pathlib import Path
 
 import streamlit as st
+import plotly.graph_objects as go
+
+from services.results import parse_result
 
 from services import runner
 from services.storage import default_cache_dir
@@ -51,6 +54,27 @@ def _show_flash() -> None:
         st.warning(message)
     else:
         st.success(message)
+
+
+def show_results(job):
+    try:
+        phases = parse_result(job["output_dir"])
+    except FileNotFoundError:
+        st.caption("历史任务未保存独立 result.json，可查看原始日志。")
+        return
+    except (ValueError, TypeError, OSError) as exc:
+        st.warning(f"结果无法读取：{exc}")
+        return
+    st.caption("本机实测 · 三轮吞吐，虚线为 llama-bench 报告的均值")
+    for col, phase, title, color in zip(st.columns(2), ("pp256", "tg64"),
+                                        ("输入处理", "逐词生成"), ("#087F79", "#345DC6")):
+        data = phases[phase]
+        col.metric(f"{title} {phase} · token/s", f"{data['avg']:.3f}")
+        fig = go.Figure(go.Bar(x=["第 1 轮", "第 2 轮", "第 3 轮"], y=data["samples"],
+                               marker_color=color, texttemplate="%{y:.2f}", textposition="inside"))
+        fig.add_hline(y=data["avg"], line_dash="dash", line_color="#E58823")
+        fig.update_layout(height=255, yaxis_title="token/s", margin=dict(t=15, b=20))
+        col.plotly_chart(fig, key=f"{job['job_id']}_{phase}")
 
 
 def render(data_root: Path | None) -> None:
@@ -143,6 +167,11 @@ def render(data_root: Path | None) -> None:
         st.warning(f"读取任务状态失败：{exc}")
         running = None
     if running is not None:
+        @st.fragment(run_every=2)
+        def watch():
+            if manager.running_job() is None:
+                st.rerun()
+        watch()
         st.info(f"已有任务正在运行（job_id={running['job_id']}）；重复启动会被阻止，请等待完成或取消本人任务。")
 
     start_disabled = (not preview["ok"]) or (running is not None)
@@ -179,6 +208,8 @@ def render(data_root: Path | None) -> None:
             st.caption(f"输出目录：{job['output_dir']}")
             if job.get("status_note"):
                 st.caption(f"状态说明：{job['status_note']}")
+            if job["status"] == "completed":
+                show_results(job)
             if job.get("log_tail"):
                 with st.expander("日志末尾（run.log）"):
                     st.code(job["log_tail"], language="text")
@@ -200,5 +231,5 @@ def render(data_root: Path | None) -> None:
         "- 禁止任意终端输入：页面没有命令文本框，参数只能是已登记的脚本、模型与枚举值。\n"
         "- 启动前会校验可执行文件与模型文件是否存在；缺少运行包或权重时给出可读错误并禁用启动（本机未随仓库分发权重）。\n"
         "- 单任务锁与任务历史保存在本地缓存目录，跨标签页、新会话和平台重启后生效；仅允许取消本人（本机缓存目录对应所有者）启动的任务，取消先 terminate，3 秒未退出再 kill。\n"
-        "- 测速会在组长 RTX 4060 同机环境验证；本机无模型/运行包时仅验证参数预览、预检与错误提示。"
+        "- 测速成功后自动读取 result.json，诊断信息单独写入 run.log；本机无模型/运行包时仅验证参数预览、预检与错误提示。"
     )

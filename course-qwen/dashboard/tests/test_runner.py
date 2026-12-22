@@ -113,13 +113,16 @@ class TestJobManager(unittest.TestCase):
         if kind == "fast":
             script = (
                 "import sys\n"
-                "print('ARGS=' + ' '.join(sys.argv[1:]), flush=True)\n"
-                "print('DONE', flush=True)\n"
+                "print('ARGS=' + ' '.join(sys.argv[1:]), file=sys.stderr, flush=True)\n"
+                "import json\n"
+                "print(json.dumps([dict(n_prompt=p,n_gen=g,avg_ts=12,samples_ts=[11,12,13]) "
+                "for p,g in [(256,0),(0,64)]]))\n"
+                "print('DONE', file=sys.stderr, flush=True)\n"
             )
         else:
             script = (
                 "import sys, time\n"
-                "print('STARTED ' + ' '.join(sys.argv[1:]), flush=True)\n"
+                "print('STARTED ' + ' '.join(sys.argv[1:]), file=sys.stderr, flush=True)\n"
                 "time.sleep(30)\n"
             )
         worker = ws / "fake" / f"worker_{kind}.py"
@@ -164,6 +167,7 @@ class TestJobManager(unittest.TestCase):
             self.assertTrue(done["ended_at"])
             self.assertIn("ARGS=-m models/fake.gguf -dev none -ngl 0 -t 8 -p 256 -n 64 -r 3 -o json", done["log_tail"])
             self.assertIn("DONE", done["log_tail"])
+            self.assertEqual(runner.parse_result(out_dir)["tg64"]["avg"], 12)
             self.assertTrue((out_dir / "run.log").is_file())
             meta = json.loads((out_dir / "job.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["owner"], "alice")
@@ -441,6 +445,13 @@ class TestJobManager(unittest.TestCase):
             self.assertTrue((cache / "runner_owner").is_file())
             other = runner.load_or_create_local_owner(Path(tmp) / "cache2")
             self.assertNotEqual(owner_a, other)
+
+    def test_malformed_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for payload in ("diagnostic\n[]", "[]", "[{}, {}]"):
+                (Path(tmp) / "result.json").write_text(payload, encoding="utf8")
+                with self.assertRaises(ValueError):
+                    runner.parse_result(tmp)
 
     def test_popen_failure_cleans_job_directory_and_allows_retry(self):
         with tempfile.TemporaryDirectory() as tmp:
