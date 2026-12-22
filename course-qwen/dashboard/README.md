@@ -27,7 +27,7 @@ course-qwen/dashboard/
 │   ├── monitor.py          # psutil + nvidia-smi，异常明确降级
 │   └── runner.py           # 登记脚本/模型/枚举、预检、任务管理
 ├── views/                  # 页面：首页、六组实验、归档、推荐、监控、执行、预实验
-└── tests/                  # 65 项 unittest（含 Streamlit AppTest 页面测试）
+└── tests/                  # 71 项 unittest（含 Streamlit AppTest 页面测试）
 ```
 
 ## 安装与启动
@@ -111,9 +111,9 @@ $env:QWEN_DATA_ROOT = (Resolve-Path "$docs/data").Path
 - 仅登记 `cpu`（`runtime/llama-bench.exe`，`-dev none`）与 `cuda`（`cuda124/llama-bench.exe`，`-dev CUDA0`）两个脚本；模型仅 `Qwen3-1.7B Q4_K_M`（`gguf17/Q4_K_M.gguf`）与 `Qwen3-0.6B Q8_0`（`Qwen3-0.6B-Q8_0.gguf`）；线程枚举 1/2/4/8/12/16，CUDA 卸载层数 4/8/12/16/20/24/28/29。
 - 参数只能通过页面控件选择，没有任意命令输入框；使用参数列表与 `shell=False`；固定 `-p 256 -n 64 -r 3 -o json`。
 - 启动前预检可执行文件与模型文件；缺失时列出具体路径与准备方法并禁用启动按钮。课程仓库不提交权重与运行包。
-- 只有显式点击“启动测速”才创建子进程；单任务锁与任务历史保存在 `<cache>/runs/`（`.state.lock` + 各任务 `job.json`），跨浏览器会话、新标签页与 Streamlit 重启后仍阻止重复启动并恢复任务列表；页面使用 `<cache>/runner_owner` 中的随机本机标识识别“本人”（不含个人信息），仅允许取消本人启动的运行中任务；取消先 `terminate`，3 秒未退出再 `kill`；输出目录为 `<cache>/runs/job-<时间戳>-<8位随机>/`，包含 `run.log` 与 `job.json`，不写归档。
+- 只有显式点击“启动测速”才创建子进程；单任务锁与任务历史保存在 `<cache>/runs/`（`.state.lock` + 各任务 `job.json`），跨浏览器会话、新标签页与 Streamlit 重启后仍阻止重复启动并恢复任务列表；页面使用 `<cache>/runner_owner` 中的随机本机标识识别“本人”（不含个人信息），仅允许取消本人启动的运行中任务；取消先 `terminate`，3 秒未退出再 `kill`；输出目录为 `<cache>/runs/job-<时间戳>-<8位随机>/`，包含 `result.json`、`run.log` 与 `job.json`，不写归档。
 - 任务状态通过 PID 与进程创建时间核验；平台重启后若任务进程已经退出但未捕获到退出码，会标记为失败并显示状态说明，不会伪造成已完成。启动失败会清理本次创建的任务目录，不遗留空任务。
-- **待组长同机验证**：本机无运行包与权重时仅验证了参数预览、预检错误、登记校验与单元测试中的受控启动/取消流程；实际 RTX 4060 上的 llama-bench 测速输出待组长在同机环境执行验证。
+- 成功任务将标准输出保存为 `result.json`，诊断写入 `run.log`。每个阶段显示三轮吞吐及报告均值。旧任务只有日志时保留查看入口。
 
 ## 测试与验收
 
@@ -130,7 +130,7 @@ $env:QWEN_DATA_ROOT = (Resolve-Path "$docs/data").Path
 - 共享接口边界（0/1024/1380/1381/1400/1536 MiB、非法请求、缺失/损坏数据、模块不可用）与模拟样例隔离；
 - 监控的 GPU 成功解析、`N/A` 温度、命令缺失/超时/非零退出/空输出降级；
 - 受控测速的参数校验、预检、显式启动、完成、阻止重复启动、取消本人任务、拒绝他人取消，以及跨会话/跨进程单任务锁、任务历史恢复、并发启动竞争、孤儿任务回收、启动失败清理；
-- 12 个页面的 Streamlit AppTest 渲染、推荐真实/模拟流程与缺失数据页面提示。
+- 13 个页面的 Streamlit AppTest 渲染、推荐真实/模拟流程与缺失数据页面提示。
 
 ## 已知局限
 
@@ -141,4 +141,19 @@ $env:QWEN_DATA_ROOT = (Resolve-Path "$docs/data").Path
 
 ## AI 辅助与核验说明
 
-开发过程使用 AI 辅助完成代码生成、测试编写与文档整理；验收以本机实际运行的 `unittest` 输出、Streamlit 页面检查与实际归档数据为准。提交前由本人检查 `git status`、`git diff` 与测试结果，实际 RTX 4060 同机测速项保留为待组长验证。
+开发与验收使用 AI 辅助。组长实机验证见资料仓库 `report/dashboard/04_integration.md`。
+
+## 实测分析与集成测试
+
+首页及侧栏的 Roofline 入口读取资料仓库 data 同级的 analysis/optimizer/roofline。需保留 bandwidth_raw.json 和 roofline_model.json。缺失时可继续使用其余页面。切换目录会清除旧推荐与待传入的参数。
+
+默认测试跳过一项硬件测试。工作目录为两仓库的共同父目录，使用已安装本模块依赖的 Python，准备好上述运行包与权重后执行以下命令。测试会实际启动 CPU 和 CUDA 各一次，使用临时目录，结束时清除临时任务。
+
+```powershell
+$env:QWEN_RUN_BENCH = "1"
+try {
+    python -m unittest discover -s llama.cpp/course-qwen/dashboard/tests -v
+} finally {
+    Remove-Item Env:QWEN_RUN_BENCH
+}
+```

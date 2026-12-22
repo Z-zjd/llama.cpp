@@ -18,6 +18,7 @@ NAV_ITEMS: tuple[tuple[str, str], ...] = (
     ("offload", "实验四 · CUDA 卸载层数"),
     ("kv", "实验五 · 上下文与 KV 缓存"),
     ("scale", "实验六 · 模型规模"),
+    ("roofline", "Roofline · 性能建模"),
     ("archive", "归档索引与导出"),
     ("recommend", "参数推荐（实验四）"),
     ("monitor", "本机监控"),

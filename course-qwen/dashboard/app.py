@@ -35,6 +35,7 @@ from views import (  # noqa: E402
     quant,
     recommend,
     runner,
+    roofline,
     scale,
     threads,
 )
@@ -52,6 +53,7 @@ _RENDERERS = {
     "recommend": recommend.render,
     "monitor": monitor.render,
     "runner": runner.render,
+    "roofline": roofline.render,
     "preexperiment": preexperiment.render,
 }
 

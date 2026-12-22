@@ -132,6 +132,7 @@ def render(data_root: Path | None) -> None:
                     width="stretch",
                 )
 
+    st.button("查看 Roofline 与八项带宽实测", on_click=go_to, args=("roofline",), width="stretch")
     _device_card()
     with st.expander("导航说明"):
         st.markdown("\n".join(f"- {label}" for _, label in [

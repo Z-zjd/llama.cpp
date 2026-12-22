@@ -88,6 +88,20 @@ class TestPages(unittest.TestCase):
                 self.assertIn(format(row["avg_ts"], ".3f"), [m.value for m in at.metric])
                 print(backend, row["n_prompt"], row["n_gen"], row["avg_ts"], row["samples_ts"])
 
+    def test_roofline_and_unpaired_archive(self):
+        at = self._app(dict(NAV_ITEMS)["roofline"])
+        self.assertEqual([m.value for m in at.metric], ["47.972", "241.454", "60.30"])
+        at.radio[0].set_value("tg64").run()
+        self.assertEqual(len(at.get("plotly_chart")), 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "data"
+            root.mkdir()
+            at.text_input(key="data_root_input").set_value(str(root))
+            at.button(key="apply_data_root_btn").click().run()
+            self.assertFalse(at.exception)
+            self.assertTrue(at.warning)
+            self.assertFalse(at.metric)
+
     def test_recommend_handoff(self):
         at = self._app(dict(NAV_ITEMS)["recommend"])
         at.button(key="recommend_run").click().run()
