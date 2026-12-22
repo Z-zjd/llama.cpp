@@ -1,3 +1,38 @@
+# Qwen3 量化与 CPU/GPU 异构推理性能优化
+
+课程代码集中在本目录。配套[资料仓库](https://github.com/Z-zjd/Qwen3-Inference-Optimization-Docs)保存只读原始数据、实测带宽与人工复核表。项目不依赖提交者的私有路径。以下命令在 Windows x64 PowerShell 执行，使用 Git 和 Python 3.12 x64。
+
+## 首次复现
+
+在空的共同父目录执行。已有仓库可跳过对应 clone。启动器按自身位置查找并列的资料库，可在命令末尾传 `--docs 路径`。
+
+```powershell
+git clone --depth 1 https://github.com/Z-zjd/llama.cpp.git
+git clone --depth 1 https://github.com/Z-zjd/Qwen3-Inference-Optimization-Docs.git
+python -X utf8 .\llama.cpp\course-qwen\reproduce.py replay
+```
+
+|入口（可双击）|Python 参数|工作与依赖|
+|---|---|---|
+|replay.cmd|replay|标准库离线核验六组归档、共享接口、质量统计、跨轮验证与 Roofline。无需安装模型或 CUDA。|
+|setup.cmd|setup|首次联网在共同父目录创建 .venv-qwen，安装平台依赖并执行 pip check。|
+|test.cmd|test|在上一步环境运行两个模块的测试，默认不启动模型。|
+|dashboard.cmd|dashboard|本机浏览器访问 http://127.0.0.1:8501，可用 --port 8766 改端口。Ctrl+C 停止。|
+|仅命令行|hardware|具备本地权重和两个运行包后显式启动 CPU 与 CUDA 实机验收，详见 [平台说明](dashboard/README.md)。|
+
+```powershell
+$entry = ".\llama.cpp\course-qwen\reproduce.py"
+python $entry setup
+python $entry test
+python $entry dashboard
+```
+
+每次 replay 都在共同父目录新建 qwen-replay-*，不改资料库。查看 replay.json 中的版本、推荐与计数。验收包括 1400 MiB 推荐 24 层、45 项跨轮检验中 6 项超限、人工复核后 72/176 通过及 GPU 拐点 60.301 FLOP/B。选参耗时随环境变化。无模型时执行页禁用启动，仍可查看归档。若 pip 安装失败先检查 Python 版本和包源网络。
+
+## 重新采集实验
+
+以下步骤需要另行下载模型与运行包，容量和硬件要求高于离线复算。按实验一至六顺序执行后文命令，每组独立输出。请勿将自动生成结果覆盖课程原始归档。带宽测量和复算另见 [optimizer](optimizer/README.md)。
+
 使用 Python 3.12。将 runtime 与 Qwen3-0.6B-Q8_0.gguf 放在 llama.cpp 同级目录。运行 python check_qwen.py 校验并测速，双击 start.cmd 启动本地聊天。详见[环境说明](https://github.com/Z-zjd/Qwen3-Inference-Optimization-Docs/blob/main/sources/environment.md)。
 
 ## 1.7B 量化复现

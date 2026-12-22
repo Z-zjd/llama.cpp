@@ -1,3 +1,7 @@
+**课程项目入口**　[Qwen3 量化与异构推理优化](course-qwen/README.md) · [六组实验及验收](https://github.com/Z-zjd/Qwen3-Inference-Optimization-Docs) · [离线复现脚本](course-qwen/reproduce.py)
+
+本 Fork 的课程实现位于 `course-qwen/`。下方保留上游说明。
+
 # llama.cpp
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
